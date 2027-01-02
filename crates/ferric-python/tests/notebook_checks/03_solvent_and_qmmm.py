@@ -33,9 +33,8 @@ for solute, d, mp2, hf, charges, charges_lj in [
 for solute in SOLUTES:
     assert curves[solute]["charges"][0] < 0 < curves[solute]["mp2"][0]
 
-# The notebook adds res.mm_energy to res.energy because run_qmmm's energy leaves
-# the force-field terms out. If ferric starts including them, this fails and
-# qmmm_curves must stop adding them.
+# The notebook reads "charges only" from res.scf_energy and "charges + LJ" from
+# res.energy, so the force field must be in the second and not in the first.
 atoms = [a for part in pair_geometry("water", 2.5) for a in part]
 system = ferric.QmmmSystem(
     [a[0] for a in atoms],
@@ -59,7 +58,8 @@ topology = ferric.MmTopology.from_amber_units(
 )
 with_ff = ferric.run_qmmm(system, "aug-cc-pvdz", method="rhf", mm_topology=topology)
 assert abs(with_ff.mm_energy["total"]) > 1e-3
-assert abs(with_ff.energy - bare.energy) < 1e-8, "energy now includes the MM terms"
+assert abs(with_ff.scf_energy - bare.energy) < 1e-8
+assert abs(with_ff.energy - bare.energy - with_ff.mm_energy["total"]) < 1e-8
 
 # The distances at which section 3 says the point charges stop agreeing with MP2.
 for solute, near, far, off, beyond in [

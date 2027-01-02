@@ -102,7 +102,7 @@ couples to a ket pair at the other end through $D_{34}$, so $J$ keeps
 $O(N^2)$ quartets while LinK's $K$ keeps $O(N)$. The direct builder gets $K$
 from the integrals it computes for $J$. A LinK $K$ beside a separate direct
 $J$ therefore computes every exchange quartet twice, and it was never faster
-than the direct builder on the water chains of `site/src/methods/scf.md`.
+than the direct builder on the water chains of `site/src/reference/scf-options.md`.
 
 For an SCF on the Coulomb operator, LinK builds both in one pass
 (`FusedWalk`, `KBuilder::build_jk`). The bra runs over the significant pairs,
@@ -424,10 +424,10 @@ and one far-field test, and no production caller.
 | LinK single pass on rotated shells, water / cc-pVDZ | unrotated direct $J$, $K$ | 1e-13, largest element | `crates/ferric-scf/src/link_k.rs` (`test_link_fused_jk_rotated_matches_unrotated_direct`) |
 | COSX, dense-grid limit, water / cc-pVDZ | direct $K$ | 3.3e-7 Ha, largest element of $\lvert K_{\rm COSX} - K\rvert$ | `crates/ferric-scf/tests/cosx_k_anchors.rs` |
 
-<!-- figures: site/src/reference/validation.md "COSX exchange, dense-grid limit"; site/src/methods/scf.md "Choosing how exchange is built" -->
+<!-- figures: site/src/reference/validation.md "COSX exchange, dense-grid limit"; site/src/reference/scf-options.md "Choosing how exchange is built" -->
 
 The energy error of COSX at its defaults, from
-`site/src/methods/scf.md`, "Choosing how exchange is built":
+`site/src/reference/scf-options.md`, "Choosing how exchange is built":
 
 | Grid | System / basis | Error against exact exchange |
 |---|---|---:|
@@ -461,7 +461,7 @@ water chains.
 | C. Ochsenfeld, C. A. White and M. Head-Gordon, J. Chem. Phys. 109, 1663 (1998) | LinK |
 | F. Neese, F. Wennmohs, A. Hansen and U. Becker, Chem. Phys. 356, 98 (2009); R. Izsák and F. Neese, J. Chem. Phys. 135, 144105 (2011) | COSX and its overlap fit |
 | C. A. White and M. Head-Gordon, J. Chem. Phys. 101, 6593 (1994) | the multipole method behind CFMM |
-| `site/src/methods/scf.md`, "Choosing how exchange is built" | the measured errors and times |
+| `site/src/reference/scf-options.md`, "Choosing how exchange is built" | the measured errors and times |
 | `site/src/reference/validation.md` | the COSX anchor |
 
 The plain-form step $\tilde K = cS_{\rm num}DS$ and the pairing inequality of

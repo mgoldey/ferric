@@ -554,14 +554,16 @@ topology = ferric.MmTopology.from_amber_units(
 )
 result = ferric.run_qmmm(system, "cc-pvdz", mm_topology=topology)
 print(f"E_total = {result.energy:.10f} Ha")
+print(f"E_scf   = {result.scf_energy:.10f} Ha")
 for name, value in result.mm_energy.items():
     print(f"  {name:8s} {value: .6e}")
 ```
 
-At build `3f612e0b3` this prints:
+This prints:
 
 ```text
-E_total = -76.0217877933 Ha
+E_total = -76.0208727005 Ha
+E_scf   = -76.0217877933 Ha
   bond      2.184894e-08
   angle     2.733705e-09
   torsion   0.000000e+00
@@ -570,7 +572,8 @@ E_total = -76.0217877933 Ha
   total     9.150928e-04
 ```
 
-The components follow the additive rules of section
+`energy` is the QM/MM total: the embedded SCF energy `scf_energy` plus the
+force-field total. The components follow the additive rules of section
 @sec:qmmm-boundaries-additive-mm-terms. The QM water's bonds and angle are
 dropped, so the small bond and angle energies are the MM water's, whose O–H
 length differs from $r_0$ by about $10^{-4}$ Å. The MM–MM Coulomb term is

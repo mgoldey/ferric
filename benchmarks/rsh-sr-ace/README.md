@@ -3,7 +3,7 @@
 `run.py MOLECULE {exact|anchor|ace} [--k K]` runs wB97X/def2-SVP on
 `testdata/molecules/MOLECULE.xyz` and appends one record to `results.jsonl`
 (wall, CPU, box load, iterations, energy, build counts). `table.md` is the
-table in the PR and in `site/src/methods/scf.md`.
+table in the PR and in `site/src/reference/scf-options.md`.
 
 **Measured** (wB97X/def2-SVP, COSX long range on the (10, 14) grid, CSB screening, `benchmarks/rsh-sr-ace/run.py`; linear alkanes of `testdata/molecules`, 4 threads on an otherwise idle 4-core box):
 

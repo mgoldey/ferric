@@ -3,7 +3,7 @@
 # a frozen rank-nocc operator in between, and the converged gate re-checked
 # against an exact Fock matrix. The short-range energy is exact at each
 # refresh and a first-order model about it in between, so a run that stops on
-# a frozen build reports that model (error second order). See "Compressed short-range exchange" in site/src/methods/scf.md.
+# a frozen build reports that model (error second order). See "Compressed short-range exchange" in site/src/reference/scf-options.md.
 
 [molecule]
 xyz = "testdata/molecules/water.xyz"

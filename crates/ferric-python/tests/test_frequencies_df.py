@@ -17,8 +17,8 @@ WATER = "3\n\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n"
 NH2 = "3\n\nN 0 0 0\nH 0 0.802 0.597\nH 0 -0.802 0.597\n"
 AUX = "cc-pvdz-ri"
 # No RI-J precision pin: run_frequencies defaults to the f64 tensor (a
-# frequency task; site/src/methods/scf.md, "RI-J tensor precision"), which these
-# finite-difference comparisons need.
+# frequency task; site/src/reference/scf-options.md, "RI-J tensor
+# precision"), which these finite-difference comparisons need.
 TIGHT = {
     "scf_energy_conv": 1e-10,
     "scf_density_conv": 1e-9,

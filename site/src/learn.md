@@ -21,7 +21,8 @@ them from the top.
 | How strong is a hydrogen bond? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/10_hydrogen_bond.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/10_hydrogen_bond.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/10_hydrogen_bond.ipynb) |
 | What does water around a molecule do to it? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/03_solvent_and_qmmm.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/03_solvent_and_qmmm.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/03_solvent_and_qmmm.ipynb) |
 | Which computed columns can a machine-learning model trust? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/05_ml_features.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/05_ml_features.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/05_ml_features.ipynb) |
-| Can a molecule's orbitals be made to look like its chemical bonds? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/07_orbital_localization.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb) |
+| Can a molecule's orbitals be made to look like its chemical bonds, and what can you learn from them? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/07_orbital_localization.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb) |
+| When a light pulse hits a molecule, where do the electrons go, and how fast? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/11_charge_sloshing.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/11_charge_sloshing.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/11_charge_sloshing.ipynb) |
 
 ## How it works
 
@@ -30,7 +31,7 @@ These two open up a method instead of using it.
 | The question | Notebook |
 |---|---|
 | How does a program find orbitals that depend on themselves? (Hartree–Fock, written out in numpy) | [Read](https://matthew.thegoldeys.com/ferric/notebooks/08_hartree_fock_by_hand.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/08_hartree_fock_by_hand.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/08_hartree_fock_by_hand.ipynb) |
-| What does RPA correlation add that Hartree–Fock misses? (It ends with the curve of two argon atoms.) | [Read](https://matthew.thegoldeys.com/ferric/notebooks/06_rpa_from_first_principles.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) |
+| What does RPA correlation add that Hartree–Fock misses? (Stretching H₂ until second order fails, and the attraction between two argon atoms.) | [Read](https://matthew.thegoldeys.com/ferric/notebooks/06_rpa_from_first_principles.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) |
 
 ## Where to go from a notebook
 

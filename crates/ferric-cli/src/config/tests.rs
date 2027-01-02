@@ -2789,38 +2789,28 @@ kind = "rhf"
     assert_eq!(built.len(), ferric_scf::ladder::default_ladder().len());
 }
 
-/// Regression: a plain `kind = "ksdft"` run with no `[[scf.ladder]]` table
-/// must escalate via `ksdft_ladder`, NOT `default_ladder_from`. Before this
-/// fix, `build_ladder`'s empty-ladder fallback always called
-/// `default_ladder_from` regardless of whether `base.xc` was set --
-/// `default_ladder_from` hard-codes rung 0's `max_iter` to 60 (ignoring the
-/// caller's own budget) and starves a hybrid/GGA KS-DFT SCF of the
-/// iterations `ksdft_ladder`'s rung 0 gets. Measured effect: benzene/
-/// def2-SVP DF-B3LYP walked the whole 5-rung `default_ladder_from` escalation
-/// to `MaxIter` instead of converging on rung 0 in ~10 iterations the way
-/// `ksdft_ladder` does.
+/// Regression: with no `[[scf.ladder]]` table, rung 0 runs the user's own
+/// `[scf] max_iter` and `level_shift`, for Hartree-Fock and Kohn-Sham alike.
+/// Both used to run a fixed 60 iterations and no shift, whatever the input said
+/// (Kohn-Sham was fixed first: benzene/def2-SVP DF-B3LYP walked all five rungs
+/// to `MaxIter`).
 #[test]
-fn empty_ladder_ksdft_base_dispatches_to_ksdft_ladder() {
-    let base = ferric_scf::rhf::RhfConfig::default()
-        .with_xc("B3LYP")
-        .with_max_iter(100);
-    let cfg = ScfCfg::default();
-    assert!(cfg.ladder.is_empty());
-    let built = cfg.build_ladder(&base).unwrap();
-    let expected = ferric_scf::ladder::ksdft_ladder(&base);
-    assert_eq!(built.len(), expected.len());
-    // ksdft_ladder's rung 0 honors the caller's own max_iter (100 here);
-    // default_ladder_from would clamp rung 0 to 60 regardless.
-    assert_eq!(
-        built[0].config.max_iter, 100,
-        "ksdft rung 0 must honor the caller's own max_iter, not default_ladder_from's hardcoded 60"
-    );
-    for (i, rung) in built.iter().enumerate() {
-        assert_eq!(
-            rung.config.xc.as_deref(),
-            Some("B3LYP"),
-            "rung {i} must carry xc"
-        );
+fn empty_ladder_rung_0_runs_the_users_max_iter_and_level_shift() {
+    for xc in [None, Some("B3LYP")] {
+        let mut base = ferric_scf::rhf::RhfConfig::default()
+            .with_max_iter(17)
+            .with_level_shift(0.3);
+        if let Some(xc) = xc {
+            base = base.with_xc(xc);
+        }
+        let cfg = ScfCfg::default();
+        assert!(cfg.ladder.is_empty());
+        let built = cfg.build_ladder(&base).unwrap();
+        assert_eq!(built[0].config.max_iter, 17, "{xc:?}");
+        assert_eq!(built[0].config.level_shift, 0.3, "{xc:?}");
+        for (i, rung) in built.iter().enumerate() {
+            assert_eq!(rung.config.xc.as_deref(), xc, "rung {i} must carry xc");
+        }
     }
 }
 
@@ -2831,11 +2821,8 @@ fn empty_ladder_default_escalation_honors_base_scf_block() {
     // building every rung from RhfConfig::default(). Seed `base` with a
     // mom_after_iter value that differs from RhfConfig's default and
     // assert every rung in the empty-ladder escalation carries it
-    // through. max_iter is NOT checked per-rung here: the real ladder
-    // (ferric_scf::ladder::default_ladder_from) deliberately escalates
-    // max_iter per rung (60/60/60/80/100), so a user's flat [scf]
-    // max_iter is a starting point each rung's own budget overrides, not
-    // a value every rung inherits unchanged.
+    // through. max_iter is NOT checked per rung here: it applies to rung 0
+    // (previous test), and the later rungs have their own budgets.
     let base = ferric_scf::rhf::RhfConfig::default().with_mom_after_iter(5);
     let cfg = ScfCfg::default();
     assert!(cfg.ladder.is_empty());

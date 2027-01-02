@@ -6,10 +6,9 @@
 //! `c_os = c_ss = 1` must be the U-RI-MP2 gradient.
 //!
 //! PySCF has no density-fitted UMP2 gradient (`pyscf/grad/ump2.py` is the
-//! conventional-integral one), so there is no external reference for the
-//! fitted energy; the anchor is the derivative of ferric's own U-RI-MP2
-//! energy, whose energy is itself pinned to PySCF DF-UMP2 elsewhere
-//! (`u_rimp2` tests).
+//! conventional-integral one). Here the anchor is the derivative of ferric's
+//! own U-RI-MP2 energy; `validation_u_rimp2_gradient_pyscf.rs` compares the
+//! gradient with differences of PySCF's DF-UMP2 energy.
 //!
 //! # The bar (per coordinate)
 //!

@@ -31,7 +31,7 @@ const BAR: f64 = 3e-7;
 fn cfg() -> RhfConfig {
     RhfConfig::default()
         // f64 RI-J: an f32 tensor jitters the energy surface by ~1e-7 Ha,
-        // above these bars (site/src/methods/scf.md, "RI-J tensor precision").
+        // above these bars (site/src/reference/scf-options.md, "RI-J tensor precision").
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_xc("wB97X-V")
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())

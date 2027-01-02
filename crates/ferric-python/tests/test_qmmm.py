@@ -416,8 +416,7 @@ def test_mm_topology_rejects_mismatched_lengths():
         )
 
 
-def test_run_qmmm_with_full_ethane_topology_reports_mm_energy_and_full_gradient():
-    symbols, coords, charges, bonds = _ethane()
+def _ethane_topology(charges):
     lj_sigma = [3.4, 3.4] + [2.6] * 6
     lj_eps = [0.109, 0.109] + [0.0157] * 6
     theta0 = math.degrees(math.radians(109.5))
@@ -445,7 +444,12 @@ def test_run_qmmm_with_full_ethane_topology_reports_mm_energy_and_full_gradient(
         angles=angles,
         torsions=torsions,
     )
+    return top
 
+
+def test_run_qmmm_with_full_ethane_topology_reports_mm_energy_and_full_gradient():
+    symbols, coords, charges, bonds = _ethane()
+    top = _ethane_topology(charges)
     sys = ferric.QmmmSystem(
         symbols, coords, charges, qm_indices=[0, 2, 4, 6]
     ).with_link_atoms(bonds)
@@ -458,6 +462,57 @@ def test_run_qmmm_with_full_ethane_topology_reports_mm_energy_and_full_gradient(
     full = r.full_gradient()
     assert full.shape == (8, 3)
     assert np.all(np.isfinite(full))
+
+
+def test_run_qmmm_energy_is_the_scf_plus_force_field_total():
+    # `energy` is the QM/MM total, `scf_energy` the embedded SCF alone: the
+    # force field must not touch the SCF, and the optimizer must start from
+    # the same total.
+    symbols, coords, charges, bonds = _ethane()
+    top = _ethane_topology(charges)
+    sys = ferric.QmmmSystem(
+        symbols, coords, charges, qm_indices=[0, 2, 4, 6]
+    ).with_link_atoms(bonds)
+    r = ferric.run_qmmm(sys, "sto-3g", mm_topology=top, density_conv=1e-10)
+    bare = ferric.run_qmmm(sys, "sto-3g", density_conv=1e-10)
+    assert abs(r.mm_energy["total"]) > 1e-4, "the force field must contribute"
+    assert r.energy == r.scf_energy + r.mm_energy["total"]
+    assert r.scf_energy == pytest.approx(bare.energy, abs=1e-9)
+    assert bare.scf_energy == bare.energy
+
+    opt = ferric.run_optimize_qmmm(
+        sys, "sto-3g", mm_topology=top, max_steps=1, scf_density_conv=1e-10
+    )
+    assert r.energy == pytest.approx(opt.energies()[0], abs=1e-8)
+
+
+@pytest.mark.parametrize("atom", [1, 2, 3])
+def test_run_qmmm_full_gradient_is_the_derivative_of_energy(atom):
+    # The MM carbon at the cut, a QM hydrogen and an MM hydrogen. All three feel
+    # the force field (1.5e-4 Ha/Bohr or more; on the QM carbon it cancels by
+    # symmetry), so an energy without it fails here.
+    symbols, coords, charges, bonds = _ethane()
+    top = _ethane_topology(charges)
+
+    def run(c):
+        sys = ferric.QmmmSystem(
+            symbols, c, charges, qm_indices=[0, 2, 4, 6]
+        ).with_link_atoms(bonds)
+        return ferric.run_qmmm(
+            sys, "sto-3g", mm_topology=top, energy_conv=1e-11, density_conv=1e-10
+        )
+
+    step = 1e-3  # Angstrom
+    bohr = 0.529177210903
+    r = run(coords)
+    for axis in range(3):
+        energies = []
+        for sign in (1, -1):
+            moved = [list(x) for x in coords]
+            moved[atom][axis] += sign * step
+            energies.append(run([tuple(x) for x in moved]).energy)
+        fd = (energies[0] - energies[1]) / (2 * step / bohr)
+        assert r.full_gradient()[atom, axis] == pytest.approx(fd, abs=2e-6)
 
 
 def test_run_qmmm_without_mm_topology_has_zero_mm_energy():

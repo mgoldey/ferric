@@ -1,7 +1,7 @@
 """COSX grid sweep: error vs exact exchange, points per atom and wall time.
 
 The confirmation experiment behind ferric's COSX grid defaults
-(site/src/methods/scf.md, "Choosing how exchange is built"). For each system
+(site/src/reference/scf-options.md, "Choosing how exchange is built"). For each system
 it runs exact-J + exact-K RHF (the reference) and exact-J + COSX RHF on
 several grids, so the energy difference is the COSX error alone (RI-J would
 add its own, separable error; see crates/ferric-scf/tests/cosx_rijcosx.rs).

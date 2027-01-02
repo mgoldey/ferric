@@ -572,9 +572,9 @@ impl RunLog {
 
     /// One ladder rung's outcome.
     ///
-    /// `max_iter` is recorded because the ladder OVERRIDES the caller's
-    /// configured `max_iter` with a hardcoded per-rung cap (60/60/60/80/100 —
-    /// see [`crate::ladder::default_ladder_from`]). Reading a reported
+    /// `max_iter` is recorded because the later rungs OVERRIDE the caller's
+    /// configured `max_iter` (which rung 0 runs) with a fixed per-rung cap
+    /// (60/60/80/100, see [`crate::ladder::ksdft_ladder`]). Reading a reported
     /// "iterations = 100" as a whole-run total rather than as rung 4 hitting
     /// its own cap has already produced a wrong diagnosis, so the cap and the
     /// count that hit it travel together.

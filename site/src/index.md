@@ -16,9 +16,9 @@ TOML-driven command line, using libint2 for the integrals. It computes:
 
 It plugs into other tools through the
 [ASE calculator](./using/ase.md), [QCSchema](./using/qcschema.md) input and
-output, and the [Avogadro plugin](./using/avogadro.md). How far each
-capability is checked is graded in
-[Capabilities and validation](./reference/validation.md).
+output, and the [Avogadro plugin](./using/avogadro.md).
+[How far can I trust a result?](./reference/what-is-checked.md) says what has
+been checked.
 
 ```bash
 pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; Python 3.11–3.13
@@ -68,9 +68,9 @@ and what to cite.
 
 Working code is not a checked number. These pages describe what exists; how
 far each capability's numbers have been checked against an independent
-reference differs a lot between methods. Each one is graded individually in
-**[Capabilities and validation](./reference/validation.md)**. Read it before relying on a
-result.
+reference differs a lot between methods. Before relying on a result, read
+**[How far can I trust a result?](./reference/what-is-checked.md)**. The
+evidence is in [Capabilities and validation](./reference/validation.md).
 
 ## Maintainer's focus
 

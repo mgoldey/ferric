@@ -122,7 +122,7 @@ One per SCF that builds an RI-J tensor: `aux` (the auxiliary basis),
 `precision_requested` (`"f32"` or `"f64"`, the resolved `[scf] ri_j_precision`),
 `precision_source` (why: `"explicit"`, `"mixed_kernels"` or `"default"`) and
 `precision` (what the tensor was actually stored at; Split-RI-J reports f64). See
-[RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision).
+[RI-J tensor precision](../reference/scf-options.md#ri-j-tensor-precision).
 
 ### `three_index_tier_drop`
 
@@ -153,7 +153,7 @@ whose energy is the run's answer.
 Written when the SCF dropped functions from a nearly linearly dependent basis,
 and only then: `dropped`, `retained`, `n_basis`, `cutoff` (the overlap
 eigenvalue below which a direction is dropped) and `smallest_kept_eigenvalue`.
-See [Convergence](../methods/scf.md#convergence).
+See [When it does not converge](../methods/scf.md#when-it-does-not-converge).
 
 ### `run_end`
 
@@ -177,7 +177,7 @@ A range-separated hybrid run with `[scf] rsh_lr_exchange = "cosx"` or
 `"link"`, or with `rsh_lr_anchor`, adds `extra.rsh_lr`: `exchange`,
 `anchored`, `exact_builds`, `cheap_builds`, `anchors` and
 `failed_verifications` (see
-[long-range exchange of range-separated hybrids](../methods/scf.md#long-range-exchange-of-range-separated-hybrids)).
+[long-range exchange of range-separated hybrids](../reference/scf-options.md#long-range-exchange-of-range-separated-hybrids)).
 The default route writes no `rsh_lr` key.
 
 `run_end.extra.certificate` holds the validation certificate. Its measured

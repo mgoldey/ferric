@@ -675,13 +675,8 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // `solve_rhf` with `cfg.xc` set), so both take the level-shift ladder. This
     // gives KS-DFT the same DIIS-oscillation fallback RHF already had: a hybrid
     // like B3LYP on a π-system that limit-cycles at level_shift=0 escalates the
-    // virtual-block shift instead of silently running to max_iter. `build_ladder`
-    // (config/scf.rs) dispatches on `base.xc` -- KS-DFT runs get `ksdft_ladder`
-    // (starts from the caller's own max_iter, carries the DFT grid), plain RHF
-    // gets `default_ladder_from` (hard-codes DF-JK, HF-tuned rung budgets). The
-    // HF-tuned ladder starves rung 0 of a KS-DFT run of iterations and walks
-    // the whole ladder to MaxIter; see the ksdft_ladder tests in
-    // ferric-scf/src/ladder.rs.
+    // virtual-block shift instead of silently running to max_iter. Rung 0 runs
+    // the user's own `[scf]` max_iter and level_shift (`build_ladder`).
     if rhf_config.symmetry {
         // `Config::validate_symmetry_keys` admitted only kind "rhf"/"ksdft" + energy
         // on a closed-shell singlet (RHF, or RKS when `rhf_config.xc` is set).

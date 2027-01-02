@@ -7,6 +7,7 @@
 - [Installation](./using/installation.md)
 - [Your first calculation](./using/quickstart.md)
 - [Sharp bits](./using/sharp-bits.md)
+- [How far can I trust a result?](./reference/what-is-checked.md)
 
 # Learn
 
@@ -54,6 +55,7 @@
 
 - [Capabilities and validation](./reference/validation.md)
 - [Input file (TOML)](./reference/input.md)
+- [SCF speed, memory and accuracy options](./reference/scf-options.md)
 - [Python bindings](./using/python.md)
 - [Examples](./reference/examples.md)
 - [Run logs](./using/run-logs.md)

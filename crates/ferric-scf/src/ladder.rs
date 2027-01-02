@@ -1072,77 +1072,23 @@ pub fn default_ladder() -> Vec<Rung> {
     default_ladder_from(&RhfConfig::default())
 }
 
-/// Same efficacy-ordered escalation as `default_ladder`, but every rung
-/// starts from a caller-supplied `base` (e.g. a `RhfConfig` carrying a
-/// user's flat `[scf]` TOML settings) instead of `RhfConfig::default()`.
-/// `max_iter`/level-shift/DIIS-flavor/newton-trigger/smearing are
-/// still escalated per rung exactly as in `default_ladder`; any other field
-/// already set on `base` (mom_after_iter, xc, energy_conv, ...) is carried
-/// through unchanged on every rung. Keeps `ferric-cli`'s empty-`[[scf.ladder]]`
-/// fallback (`ScfCfg::build_ladder`) from silently drifting out of sync with
-/// this ladder's shape.
+/// [`default_ladder`] from a caller-supplied `base` (e.g. a `RhfConfig` carrying
+/// a user's flat `[scf]` TOML settings) instead of `RhfConfig::default()`.
+///
+/// This is [`ksdft_ladder`], which applies to any base config: rung 0 runs the
+/// caller's own `max_iter` and `level_shift`, and the later rungs escalate
+/// from there. Hartree-Fock used to have its own copy whose rung 0 was fixed at
+/// 60 iterations and no shift, so `[scf] max_iter` and `level_shift` had no
+/// effect on a `kind = "rhf"` run.
 ///
 /// # J/K is NOT substituted
 ///
-/// This ladder used to force `df_j_aux`/`df_k_aux` to `def2-universal-jkfit`
-/// whenever the base left them unset, silently converting an exact 4-index
-/// `kind="rhf"` run into an RI-JK one. That changes the METHOD, not just the
-/// convergence strategy: the same TOML run through the CLI (laddered) and
-/// through `solve_rhf` directly (not laddered) then disagreed by the RI
-/// fitting error (~1e-4 Ha on water/STO-3G) with nothing in the output
-/// explaining why. Density fitting is a user-visible accuracy trade and must
-/// be opted into explicitly (`[scf] df_j_aux`/`df_k_aux`, or the `RhfConfig`
-/// fields). The ladder now escalates only *convergence* knobs and inherits
-/// whatever J/K the caller chose.
+/// The ladder escalates only *convergence* knobs and inherits whatever J/K the
+/// caller chose. Forcing a fitting basis here would change the METHOD (RI-JK
+/// differs from four-centre J/K by ~1e-4 Ha on water/STO-3G), so a laddered
+/// and an unladdered run of the same input would disagree.
 pub fn default_ladder_from(base: &RhfConfig) -> Vec<Rung> {
-    let rung = |level_shift: f64, max_iter: usize| {
-        let mut c = base.clone();
-        c.level_shift = level_shift;
-        c.max_iter = max_iter;
-        c.stall_window = Some(15);
-        c.divergence_tol = Some(0.5);
-        c
-    };
-    // Efficacy-ordered escalation: cheapest+most-effective first, adding a
-    // convergence accelerator per rung only when the previous one didn't
-    // converge. The MINAO guess (now the default in `solve_rhf`) makes rung 0
-    // suffice for the large majority; the later rungs are for hard cases
-    // (heavy-atom / near-degenerate-d-manifold closed shells).
-    //   rung 0: MINAO guess + plain DIIS            (default; most molecules)
-    //   rung 1: + ADIIS-early → DIIS-late           (robust far from convergence)
-    //   rung 2: + virtual-block level shift 0.5     (damps overshooting rotation)
-    //   rung 3: + level shift 1.0 and SOSCF tail    (quadratic tail once err small)
-    //   rung 4: + Fermi smearing σ=0.01 Ha          (near-degenerate d-manifold)
-    let with =
-        |mut c: RhfConfig, flavor: crate::diis::DiisFlavor, newton: f64, smear: Option<f64>| {
-            c.diis_flavor = flavor;
-            c.newton_trigger = newton;
-            c.smearing_sigma = smear;
-            c
-        };
-    use crate::diis::DiisFlavor::{Adiis, Pulay};
-    vec![
-        Rung {
-            config: rung(0.0, 60),
-            restart: false,
-        },
-        Rung {
-            config: with(rung(0.0, 60), Adiis, 0.0, None),
-            restart: false,
-        },
-        Rung {
-            config: with(rung(0.5, 60), Adiis, 0.0, None),
-            restart: false,
-        },
-        Rung {
-            config: with(rung(1.0, 80), Adiis, 1e-3, None),
-            restart: false,
-        },
-        Rung {
-            config: with(rung(0.5, 100), Pulay, 1e-3, Some(0.01)),
-            restart: false,
-        },
-    ]
+    ksdft_ladder(base)
 }
 
 /// Level-shift escalation ladder for a KS-DFT (or any) base config, carrying
@@ -1514,6 +1460,18 @@ mod tests {
         assert!(l[3].config.level_shift > l[2].config.level_shift);
         assert!(l[3].config.newton_trigger > 0.0, "rung 3 adds SOSCF");
         assert!(l[4].config.smearing_sigma.is_some(), "rung 4 adds smearing");
+    }
+
+    /// The Hartree-Fock ladder runs the caller's `max_iter` and `level_shift`
+    /// on rung 0, and no later rung drops below the caller's shift.
+    #[test]
+    fn default_ladder_from_honors_the_callers_budget_and_shift() {
+        let base = RhfConfig::default().with_max_iter(7).with_level_shift(0.7);
+        let l = default_ladder_from(&base);
+        assert_eq!(l[0].config.max_iter, 7);
+        assert_eq!(l[0].config.level_shift, 0.7);
+        assert!(l.iter().all(|r| r.config.level_shift >= 0.7));
+        assert!(l[3].config.level_shift > l[2].config.level_shift);
     }
 
     /// A bare-HF base (no xc) must NOT get DF-JK aux auto-forced by ksdft_ladder

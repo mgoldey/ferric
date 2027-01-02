@@ -228,7 +228,7 @@ method fit already, and the run log says so.
 | Send jobs from a QCSchema tool (QCFractal, geomeTRIC) | [QCSchema input and output](./qcschema.md) |
 | The whole Python surface | [Python bindings](./python.md) |
 | Coming from PySCF | [For PySCF users](./pyscf-users.md) |
-| Know what to trust | [Capabilities and validation](../reference/validation.md#anchors) |
+| Know what to trust | [How far can I trust a result?](../reference/what-is-checked.md) |
 | See worked questions with plots, or run them in a browser | [Learn with notebooks](../learn.md) |
 
 ### Looking at molecules and orbitals

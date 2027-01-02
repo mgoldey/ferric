@@ -25,7 +25,7 @@
 // here): these tests validate f64 implementation code against finite
 // differences, another tier or f64 reference values at bars below the f32
 // default's effect (its energy shift is ~1e-6 Ha, and its energy surface jitters
-// by ~1e-7..1e-6 Ha between nearby geometries; site/src/methods/scf.md, "RI-J
+// by ~1e-7..1e-6 Ha between nearby geometries; site/src/reference/scf-options.md, "RI-J
 // tensor precision").
 
 use std::path::PathBuf;

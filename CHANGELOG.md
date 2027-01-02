@@ -17,6 +17,7 @@ the files only.
 
 ### Added
 
+- `QmmmResult.scf_energy`: the embedded SCF energy without the force-field terms.
 - Local CCD: amplitude-threshold closed-shell CCD (`ferric_cc::ccd_amplitude`,
   Python `run_ccd(local='amplitude-threshold', eps=...)`), in core and
   integral-direct. Not available from the command line. The hole-hole
@@ -138,6 +139,18 @@ the files only.
   imaginary time".
 
 ### Changed
+
+- `run_qmmm` with `mm_topology=` returns the QM/MM total as `energy`: the
+  embedded SCF energy plus the force-field terms, as `run_optimize_qmmm` already
+  did, so `full_gradient()` is the derivative of `energy`. It used to leave the
+  force-field terms out. Code that added `mm_energy["total"]` to `energy` must
+  stop, or read `scf_energy`. Runs without `mm_topology` are unchanged.
+
+- A command-line `rhf` run without `[[scf.ladder]]` tables uses `[scf] max_iter`
+  (default 200) and `level_shift` on its first attempt, as `ksdft` already did.
+  Both were ignored: the first attempt always had 60 iterations and no shift. A
+  run that converged within 60 iterations without a shift set is unchanged.
+  Rust: `default_ladder` and `default_ladder_from` change the same way.
 
 - Drivers-only local LinLCCD, which is never refused for memory, prints and records when its pair solve goes
   over the memory budget.

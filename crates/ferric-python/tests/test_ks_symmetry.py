@@ -16,8 +16,8 @@ ferric = pytest.importorskip("ferric")
 ROOT = Path(__file__).resolve().parents[3]
 REF = ROOT / "testdata" / "reference" / "validation" / "scf_symmetry"
 # RI-J pinned to the f64 tensor: these compare against finite differences or
-# f64 references at bars below an f32 tensor's effect (site/src/methods/scf.md,
-# "RI-J tensor precision").
+# f64 references at bars below an f32 tensor's effect
+# (site/src/reference/scf-options.md, "RI-J tensor precision").
 # The reference recipe's grid (the pre-Dec-2026 default): 75x110, Becke partition.
 TIGHT = dict(
     density_conv=1e-10,
